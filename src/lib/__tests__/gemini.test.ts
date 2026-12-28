@@ -16,6 +16,9 @@ vi.mock("@google/genai", () => {
       INTEGER: "INTEGER",
       ARRAY: "ARRAY",
     },
+    ThinkingLevel: {
+      MINIMAL: "MINIMAL",
+    },
   };
 });
 

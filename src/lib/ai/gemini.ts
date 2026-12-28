@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type, type Schema } from "@google/genai";
 import {
   aiCourseOutputSchema,
   type AiCourseOutput,
@@ -9,8 +9,9 @@ if (typeof window !== "undefined") {
   throw new Error("src/lib/ai/gemini.ts must only be imported on the server.");
 }
 
-const DEFAULT_MODEL = "gemini-2.5-flash";
-const REQUEST_TIMEOUT_MS = 45_000;
+const DEFAULT_MODEL = "gemini-3.5-flash";
+const FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+const REQUEST_TIMEOUT_MS = 25_000;
 
 const courseResponseSchema: Schema = {
   type: Type.OBJECT,
@@ -103,8 +104,8 @@ export function buildCoursePrompt(params: GenerateCourseParams): string {
     "",
     "Requirements:",
     `- Generate EXACTLY ${params.chapterCount} chapters in logical learning order.`,
-    "- Each chapter must contain 2 to 4 focused topics.",
-    "- Each topic must have 2 to 4 clear learningObjectives, a concise summary, and practical Markdown lessonContent (headings, key concepts, examples, and a quick takeaway). Do NOT include raw HTML tags.",
+    "- Each chapter must contain 2 to 3 focused topics.",
+    "- Each topic must have 2 to 3 clear learningObjectives, a concise 1-2 sentence summary, and concise practical Markdown lessonContent (120-200 words: brief intro, key concepts, 1 practical example, and quick takeaway). Do NOT include raw HTML tags.",
     `- ${videoInstruction}`,
     "- Provide realistic positive integer estimatedMinutes values.",
   ].join("\n");
@@ -121,13 +122,14 @@ export async function generateCourseWithGemini(
     );
   }
 
-  const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const primaryModel = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const modelsToTry = Array.from(new Set([primaryModel, ...FALLBACK_MODELS]));
   const ai = new GoogleGenAI({ apiKey });
   const prompt = buildCoursePrompt(params);
 
   let lastError: unknown;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (const model of modelsToTry) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -139,6 +141,9 @@ export async function generateCourseWithGemini(
           responseMimeType: "application/json",
           responseSchema: courseResponseSchema,
           temperature: 0.4,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.MINIMAL,
+          },
           abortSignal: controller.signal,
         },
       });
@@ -188,7 +193,6 @@ export async function generateCourseWithGemini(
         );
       }
 
-      // Only retry once for transient/invalid output errors, not missing key
       if (err instanceof AiGenerationError && err.code === "MISSING_API_KEY") {
         throw err;
       }

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+
+export const maxDuration = 60;
 import {
   courseCreateInputSchema,
   normalizeCategories,
@@ -98,27 +100,35 @@ export async function POST(request: Request) {
         categories,
       });
 
-      // Persist chapters and topics sequentially so positions are deterministic
-      for (let cIdx = 0; cIdx < generated.chapters.length; cIdx++) {
-        const chapter = generated.chapters[cIdx];
-        const { data: insertedChapter, error: chError } = await supabase
-          .from("chapters")
-          .insert({
-            course_id: courseId,
-            title: chapter.title,
-            summary: chapter.summary,
-            position: cIdx + 1,
-            estimated_minutes: chapter.estimatedMinutes,
-          })
-          .select("id")
-          .single();
+      // Batch insert chapters and topics in 2 queries for fast serverless execution
+      const chapterRows = generated.chapters.map((chapter, cIdx) => ({
+        course_id: courseId,
+        title: chapter.title,
+        summary: chapter.summary,
+        position: cIdx + 1,
+        estimated_minutes: chapter.estimatedMinutes,
+      }));
 
-        if (chError || !insertedChapter) {
-          throw new Error("Failed to save generated chapters.");
+      const { data: insertedChapters, error: chError } = await supabase
+        .from("chapters")
+        .insert(chapterRows)
+        .select("id, position");
+
+      if (chError || !insertedChapters || insertedChapters.length === 0) {
+        throw new Error("Failed to save generated chapters.");
+      }
+
+      const chapterIdByPosition = new Map<number, string>(
+        insertedChapters.map((ch) => [ch.position as number, ch.id as string])
+      );
+
+      const allTopicRows = generated.chapters.flatMap((chapter, cIdx) => {
+        const chapterId = chapterIdByPosition.get(cIdx + 1);
+        if (!chapterId) {
+          throw new Error("Failed to map generated chapter.");
         }
-
-        const topicRows = chapter.topics.map((topic, tIdx) => ({
-          chapter_id: insertedChapter.id as string,
+        return chapter.topics.map((topic, tIdx) => ({
+          chapter_id: chapterId,
           title: topic.title,
           summary: topic.summary,
           learning_objectives: topic.learningObjectives,
@@ -129,14 +139,14 @@ export async function POST(request: Request) {
           position: tIdx + 1,
           estimated_minutes: topic.estimatedMinutes,
         }));
+      });
 
-        const { error: tError } = await supabase
-          .from("topics")
-          .insert(topicRows);
+      const { error: tError } = await supabase
+        .from("topics")
+        .insert(allTopicRows);
 
-        if (tError) {
-          throw new Error("Failed to save generated topics.");
-        }
+      if (tError) {
+        throw new Error("Failed to save generated topics.");
       }
 
       await supabase
