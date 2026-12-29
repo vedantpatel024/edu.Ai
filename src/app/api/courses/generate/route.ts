@@ -149,38 +149,37 @@ export async function POST(request: Request) {
         throw new Error("Failed to save generated topics.");
       }
 
-      await supabase
-        .from("courses")
-        .update({
-          title: generated.title,
-          description: generated.summary,
-          estimated_minutes: generated.estimatedMinutes,
-          status: "ready",
-          error_message: null,
-        })
-        .eq("id", courseId)
-        .eq("owner_id", user.id);
-
-      await supabase
-        .from("enrollments")
-        .upsert(
-          { user_id: user.id, course_id: courseId },
-          { onConflict: "user_id,course_id", ignoreDuplicates: true }
-        );
+      await Promise.all([
+        supabase
+          .from("courses")
+          .update({
+            title: generated.title,
+            description: generated.summary,
+            estimated_minutes: generated.estimatedMinutes,
+            status: "ready",
+            error_message: null,
+          })
+          .eq("id", courseId)
+          .eq("owner_id", user.id),
+        supabase
+          .from("enrollments")
+          .upsert(
+            { user_id: user.id, course_id: courseId },
+            { onConflict: "user_id,course_id", ignoreDuplicates: true }
+          ),
+      ]);
 
       return NextResponse.json({ courseId }, { status: 201 });
     } catch (genErr) {
       const safeMessage =
         genErr instanceof AiGenerationError
           ? genErr.message
-          : "Course generation failed. You can delete this draft or try again.";
+          : "Course generation failed. Please try again.";
 
+      // Remove incomplete draft so failed attempts don't clutter the dashboard
       await supabase
         .from("courses")
-        .update({
-          status: "failed",
-          error_message: safeMessage,
-        })
+        .delete()
         .eq("id", courseId)
         .eq("owner_id", user.id);
 
@@ -190,7 +189,7 @@ export async function POST(request: Request) {
           : 502;
 
       return NextResponse.json(
-        { error: safeMessage, courseId },
+        { error: safeMessage },
         { status: statusCode }
       );
     }
